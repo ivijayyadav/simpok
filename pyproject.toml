@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "simpok"
-version = "0.2.1"
+version = "0.3.0"
 description = "High-level Python API for phase-ordering kinetics, with the computation in Mojo"
 readme = "README.md"
 requires-python = ">=3.10"

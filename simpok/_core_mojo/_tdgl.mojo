@@ -2,7 +2,7 @@ from std.math import ceildiv, sqrt
 from std.memory import unsafe_memcpy
 from std.memory.alloc import alloc, Layout
 from std.sys import has_accelerator, size_of
-from std.sys.info import has_apple_gpu_accelerator
+from std.sys.info import has_apple_gpu_accelerator, simd_width_of
 from std.gpu import global_idx
 from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout, row_major
@@ -10,16 +10,16 @@ from layout import TileTensor, TensorLayout, row_major
 from ._utils import gaussian, TPB, DEVICE_GPU, DEVICE_CPU
 
 
-def _update[dt: DType](
-    c: Scalar[dt],
-    up: Scalar[dt],
-    dn: Scalar[dt],
-    lf: Scalar[dt],
-    rt: Scalar[dt],
-    step_dt: Scalar[dt],
-    inv_dx2: Scalar[dt],
-    h: Scalar[dt],
-) -> Scalar[dt]:
+def _update[dt: DType, w: Int](
+    c: SIMD[dt, w],
+    up: SIMD[dt, w],
+    dn: SIMD[dt, w],
+    lf: SIMD[dt, w],
+    rt: SIMD[dt, w],
+    step_dt: SIMD[dt, w],
+    inv_dx2: SIMD[dt, w],
+    h: SIMD[dt, w],
+) -> SIMD[dt, w]:
     var lap = (up + dn + lf + rt - 4.0 * c) * inv_dx2
     return c + step_dt * (c - c * c * c + h + lap)
 
@@ -50,7 +50,7 @@ def _step_kernel[dt: DType, LT: TensorLayout](
     var jp = j + 1 if j + 1 < rx else 0
     var jm = j - 1 if j > 0 else rx - 1
 
-    var v = _update[dt](
+    var v = _update[dt, 1](
         rebind[Scalar[dt]](psi[i, j]),
         rebind[Scalar[dt]](psi[ip, j]),
         rebind[Scalar[dt]](psi[im, j]),
@@ -77,25 +77,73 @@ def _step_cpu[dt: DType](
     seed: UInt64,
     step: UInt64,
 ):
+    comptime W = simd_width_of[Scalar[dt]]()
+    var vdt = SIMD[dt, W](step_dt)
+    var vidx = SIMD[dt, W](inv_dx2)
+    var vh = SIMD[dt, W](h)
     for i in range(ny):
         var ip = i + 1 if i + 1 < ny else 0
         var im = i - 1 if i > 0 else ny - 1
-        for j in range(nx):
-            var jp = j + 1 if j + 1 < nx else 0
-            var jm = j - 1 if j > 0 else nx - 1
-            var v = _update[dt](
-                psi[unsafe_offset=i * nx + j],
-                psi[unsafe_offset=ip * nx + j],
-                psi[unsafe_offset=im * nx + j],
-                psi[unsafe_offset=i * nx + jp],
-                psi[unsafe_offset=i * nx + jm],
+        var r = i * nx
+        var rp = ip * nx
+        var rm = im * nx
+        var e = nx - 1
+
+        nxt[unsafe_offset=r] = _update[dt, 1](
+            psi[unsafe_offset=r],
+            psi[unsafe_offset=rp],
+            psi[unsafe_offset=rm],
+            psi[unsafe_offset=r + 1],
+            psi[unsafe_offset=r + e],
+            step_dt,
+            inv_dx2,
+            h,
+        )
+        nxt[unsafe_offset=r + e] = _update[dt, 1](
+            psi[unsafe_offset=r + e],
+            psi[unsafe_offset=rp + e],
+            psi[unsafe_offset=rm + e],
+            psi[unsafe_offset=r],
+            psi[unsafe_offset=r + e - 1],
+            step_dt,
+            inv_dx2,
+            h,
+        )
+
+        var j = 1
+        while j + W <= e:
+            nxt.store[width=W](
+                r + j,
+                _update[dt, W](
+                    psi.load[width=W](r + j),
+                    psi.load[width=W](rp + j),
+                    psi.load[width=W](rm + j),
+                    psi.load[width=W](r + j + 1),
+                    psi.load[width=W](r + j - 1),
+                    vdt,
+                    vidx,
+                    vh,
+                ),
+            )
+            j += W
+        while j < e:
+            nxt[unsafe_offset=r + j] = _update[dt, 1](
+                psi[unsafe_offset=r + j],
+                psi[unsafe_offset=rp + j],
+                psi[unsafe_offset=rm + j],
+                psi[unsafe_offset=r + j + 1],
+                psi[unsafe_offset=r + j - 1],
                 step_dt,
                 inv_dx2,
                 h,
             )
-            if noise_amp != 0.0:
-                v += noise_amp * gaussian[dt](seed, step, UInt64(i * nx + j))
-            nxt[unsafe_offset=i * nx + j] = v
+            j += 1
+
+        if noise_amp != 0.0:
+            for k in range(nx):
+                nxt[unsafe_offset=r + k] += noise_amp * gaussian[dt](
+                    seed, step, UInt64(r + k)
+                )
 
 
 def _run_cpu[dt: DType](

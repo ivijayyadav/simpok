@@ -2,7 +2,7 @@ from std.math import ceildiv, sqrt
 from std.memory import unsafe_memcpy
 from std.memory.alloc import alloc, Layout
 from std.sys import has_accelerator, size_of
-from std.sys.info import has_apple_gpu_accelerator
+from std.sys.info import has_apple_gpu_accelerator, simd_width_of
 from std.gpu import global_idx
 from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout, row_major
@@ -10,21 +10,21 @@ from layout import TileTensor, TensorLayout, row_major
 from ._utils import gaussian, TPB, DEVICE_GPU, DEVICE_CPU
 
 
-def _wall[dt: DType](
-    p: Scalar[dt], h1: Scalar[dt], y1: Scalar[dt], y2: Scalar[dt]
-) -> Scalar[dt]:
+def _wall[dt: DType, w: Int](
+    p: SIMD[dt, w], h1: SIMD[dt, w], y1: SIMD[dt, w], y2: SIMD[dt, w]
+) -> SIMD[dt, w]:
     return (h1 + y1 * p) / y2
 
 
-def _mu[dt: DType](
-    c: Scalar[dt],
-    up: Scalar[dt],
-    dn: Scalar[dt],
-    lf: Scalar[dt],
-    rt: Scalar[dt],
-    v: Scalar[dt],
-    inv_dx2: Scalar[dt],
-) -> Scalar[dt]:
+def _mu[dt: DType, w: Int](
+    c: SIMD[dt, w],
+    up: SIMD[dt, w],
+    dn: SIMD[dt, w],
+    lf: SIMD[dt, w],
+    rt: SIMD[dt, w],
+    v: SIMD[dt, w],
+    inv_dx2: SIMD[dt, w],
+) -> SIMD[dt, w]:
     return -c + c * c * c - 0.5 * (up + dn + lf + rt - 4.0 * c) * inv_dx2 + v
 
 
@@ -33,8 +33,8 @@ def _divnoise[dt: DType](
     i: Int,
     j: Int,
     jm: Int,
-    at_wall: Bool,
     at_far: Bool,
+    at_wall: Bool,
     seed: UInt64,
     step: UInt64,
 ) -> Scalar[dt]:
@@ -42,9 +42,9 @@ def _divnoise[dt: DType](
     var v = gaussian[dt](seed, step, here) - gaussian[dt](
         seed, step, UInt64(2 * (i * nx + jm))
     )
-    if not at_far:
-        v += gaussian[dt](seed, step, here + 1)
     if not at_wall:
+        v += gaussian[dt](seed, step, here + 1)
+    if not at_far:
         v -= gaussian[dt](seed, step, UInt64(2 * ((i - 1) * nx + j) + 1))
     return v
 
@@ -74,12 +74,12 @@ def _mu_kernel[dt: DType, LT: TensorLayout, LV: TensorLayout](
     var jm = j - 1 if j > 0 else rx - 1
     var c = rebind[Scalar[dt]](psi[i, j])
     var up = c if i == 0 else rebind[Scalar[dt]](psi[i - 1, j])
-    var dn = rebind[Scalar[dt]](psi[i + 1, j]) if i < rz - 1 else _wall[dt](
+    var dn = rebind[Scalar[dt]](psi[i + 1, j]) if i < rz - 1 else _wall[dt, 1](
         c, h1, y1, y2
     )
 
     mu[i, j] = rebind[mu.ElementType](
-        _mu[dt](
+        _mu[dt, 1](
             c,
             up,
             dn,
@@ -126,7 +126,14 @@ def _step_kernel[dt: DType, LT: TensorLayout](
     var v = rebind[Scalar[dt]](psi[i, j]) + step_dt * div * inv_dx2
     if noise_amp != 0.0:
         v += noise_amp * _divnoise[dt](
-            rx, i, j, jm, i == 0, i == rz - 1, seed, step
+            rx,
+            i,
+            j,
+            jm,
+            at_far=i == 0,
+            at_wall=i == rz - 1,
+            seed=seed,
+            step=step,
         )
     nxt[i, j] = rebind[nxt.ElementType](v)
 
@@ -142,25 +149,76 @@ def _mu_cpu[dt: DType](
     y1: Scalar[dt],
     y2: Scalar[dt],
 ):
+    comptime W = simd_width_of[Scalar[dt]]()
+    var vidx = SIMD[dt, W](inv_dx2)
+    var vh1 = SIMD[dt, W](h1)
+    var vy1 = SIMD[dt, W](y1)
+    var vy2 = SIMD[dt, W](y2)
     for i in range(nz):
         var v = pot[unsafe_offset=i]
-        for j in range(nx):
-            var jp = j + 1 if j + 1 < nx else 0
-            var jm = j - 1 if j > 0 else nx - 1
-            var c = psi[unsafe_offset=i * nx + j]
-            var up = c if i == 0 else psi[unsafe_offset=(i - 1) * nx + j]
-            var dn = psi[
-                unsafe_offset=(i + 1) * nx + j
-            ] if i < nz - 1 else _wall[dt](c, h1, y1, y2)
-            mu[unsafe_offset=i * nx + j] = _mu[dt](
-                c,
-                up,
-                dn,
-                psi[unsafe_offset=i * nx + jm],
-                psi[unsafe_offset=i * nx + jp],
+        var vv = SIMD[dt, W](v)
+        var r = i * nx
+        var rp = (i + 1) * nx
+        var rm = (i - 1) * nx
+        var e = nx - 1
+
+        var c0 = psi[unsafe_offset=r]
+        mu[unsafe_offset=r] = _mu[dt, 1](
+            c0,
+            c0 if i == 0 else psi[unsafe_offset=rm],
+            psi[unsafe_offset=rp] if i < nz - 1 else _wall[dt, 1](
+                c0, h1, y1, y2
+            ),
+            psi[unsafe_offset=r + e],
+            psi[unsafe_offset=r + 1],
+            v,
+            inv_dx2,
+        )
+        var ce = psi[unsafe_offset=r + e]
+        mu[unsafe_offset=r + e] = _mu[dt, 1](
+            ce,
+            ce if i == 0 else psi[unsafe_offset=rm + e],
+            psi[unsafe_offset=rp + e] if i < nz - 1 else _wall[dt, 1](
+                ce, h1, y1, y2
+            ),
+            psi[unsafe_offset=r + e - 1],
+            psi[unsafe_offset=r],
+            v,
+            inv_dx2,
+        )
+
+        var j = 1
+        while j + W <= e:
+            var c = psi.load[width=W](r + j)
+            mu.store[width=W](
+                r + j,
+                _mu[dt, W](
+                    c,
+                    c if i == 0 else psi.load[width=W](rm + j),
+                    psi.load[width=W](rp + j) if i < nz - 1 else _wall[dt, W](
+                        c, vh1, vy1, vy2
+                    ),
+                    psi.load[width=W](r + j - 1),
+                    psi.load[width=W](r + j + 1),
+                    vv,
+                    vidx,
+                ),
+            )
+            j += W
+        while j < e:
+            var cj = psi[unsafe_offset=r + j]
+            mu[unsafe_offset=r + j] = _mu[dt, 1](
+                cj,
+                cj if i == 0 else psi[unsafe_offset=rm + j],
+                psi[unsafe_offset=rp + j] if i < nz - 1 else _wall[dt, 1](
+                    cj, h1, y1, y2
+                ),
+                psi[unsafe_offset=r + j - 1],
+                psi[unsafe_offset=r + j + 1],
                 v,
                 inv_dx2,
             )
+            j += 1
 
 
 def _step_cpu[dt: DType](
@@ -175,27 +233,80 @@ def _step_cpu[dt: DType](
     seed: UInt64,
     step: UInt64,
 ):
+    comptime W = simd_width_of[Scalar[dt]]()
+    var vdt = SIMD[dt, W](step_dt)
+    var vidx = SIMD[dt, W](inv_dx2)
     for i in range(nz):
-        for j in range(nx):
-            var jp = j + 1 if j + 1 < nx else 0
-            var jm = j - 1 if j > 0 else nx - 1
-            var m = mu[unsafe_offset=i * nx + j]
+        var r = i * nx
+        var rp = (i + 1) * nx
+        var rm = (i - 1) * nx
+        var e = nx - 1
+
+        var m0 = mu[unsafe_offset=r]
+        var d0 = mu[unsafe_offset=r + 1] + mu[unsafe_offset=r + e] - 2.0 * m0
+        if i > 0:
+            d0 += mu[unsafe_offset=rm] - m0
+        if i < nz - 1:
+            d0 += mu[unsafe_offset=rp] - m0
+        nxt[unsafe_offset=r] = psi[unsafe_offset=r] + step_dt * d0 * inv_dx2
+
+        var me = mu[unsafe_offset=r + e]
+        var de = (
+            mu[unsafe_offset=r] + mu[unsafe_offset=r + e - 1] - 2.0 * me
+        )
+        if i > 0:
+            de += mu[unsafe_offset=rm + e] - me
+        if i < nz - 1:
+            de += mu[unsafe_offset=rp + e] - me
+        nxt[unsafe_offset=r + e] = (
+            psi[unsafe_offset=r + e] + step_dt * de * inv_dx2
+        )
+
+        var j = 1
+        while j + W <= e:
+            var m = mu.load[width=W](r + j)
             var div = (
-                mu[unsafe_offset=i * nx + jp]
-                + mu[unsafe_offset=i * nx + jm]
+                mu.load[width=W](r + j + 1)
+                + mu.load[width=W](r + j - 1)
                 - 2.0 * m
             )
             if i > 0:
-                div += mu[unsafe_offset=(i - 1) * nx + j] - m
+                div += mu.load[width=W](rm + j) - m
             if i < nz - 1:
-                div += mu[unsafe_offset=(i + 1) * nx + j] - m
+                div += mu.load[width=W](rp + j) - m
+            nxt.store[width=W](
+                r + j, psi.load[width=W](r + j) + vdt * div * vidx
+            )
+            j += W
+        while j < e:
+            var mj = mu[unsafe_offset=r + j]
+            var dj = (
+                mu[unsafe_offset=r + j + 1]
+                + mu[unsafe_offset=r + j - 1]
+                - 2.0 * mj
+            )
+            if i > 0:
+                dj += mu[unsafe_offset=rm + j] - mj
+            if i < nz - 1:
+                dj += mu[unsafe_offset=rp + j] - mj
+            nxt[unsafe_offset=r + j] = (
+                psi[unsafe_offset=r + j] + step_dt * dj * inv_dx2
+            )
+            j += 1
 
-            var v = psi[unsafe_offset=i * nx + j] + step_dt * div * inv_dx2
-            if noise_amp != 0.0:
-                v += noise_amp * _divnoise[dt](
-                    nx, i, j, jm, i == 0, i == nz - 1, seed, step
+        if noise_amp != 0.0:
+            for k in range(nx):
+                var km = k - 1 if k > 0 else e
+                nxt[unsafe_offset=r + k] += noise_amp * _divnoise[dt](
+                    nx,
+                    i,
+                    k,
+                    km,
+                    at_far=i == 0,
+                    at_wall=i == nz - 1,
+                    seed=seed,
+                    step=step,
                 )
-            nxt[unsafe_offset=i * nx + j] = v
 
 
 def _run_cpu[dt: DType](
