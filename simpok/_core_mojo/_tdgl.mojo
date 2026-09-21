@@ -7,7 +7,7 @@ from std.gpu import global_idx
 from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout, row_major
 
-from ._utils import gaussian, TPB, DEVICE_ACCEL, DEVICE_CPU
+from ._utils import gaussian, TPB, DEVICE_GPU, DEVICE_CPU
 
 
 def _update[dt: DType](
@@ -144,7 +144,7 @@ def _run_cpu[dt: DType](
     return String("cpu")
 
 
-def _run_accel[dt: DType](
+def _run_gpu[dt: DType](
     field: Pointer[Scalar[dt], MutAnyOrigin],
     snaps_addr: Int,
     ny: Int,
@@ -224,12 +224,12 @@ def _dispatch[dt: DType](
     var samp = Scalar[dt](amp)
     var useed = UInt64(seed)
 
-    comptime no_f64_on_accel = (
+    comptime no_f64_on_gpu = (
         has_apple_gpu_accelerator() and dt == DType.float64
     )
 
     comptime if not has_accelerator():
-        if device == DEVICE_ACCEL:
+        if device == DEVICE_GPU:
             raise Error(
                 "device='gpu' requested but this build has no supported"
                 " GPU"
@@ -239,8 +239,8 @@ def _dispatch[dt: DType](
             samp, useed, step0,
         )
     else:
-        comptime if no_f64_on_accel:
-            if device == DEVICE_ACCEL:
+        comptime if no_f64_on_gpu:
+            if device == DEVICE_GPU:
                 raise Error(
                     "device='gpu' requested but this GPU has no float64"
                     " support (use dtype=float32)"
@@ -256,7 +256,7 @@ def _dispatch[dt: DType](
                     samp, useed, step0,
                 )
             if DeviceContext.number_of_devices() == 0:
-                if device == DEVICE_ACCEL:
+                if device == DEVICE_GPU:
                     raise Error(
                         "device='gpu' requested but no GPU was detected"
                         " at runtime"
@@ -265,7 +265,7 @@ def _dispatch[dt: DType](
                     field, snaps_addr, ny, nx, nsteps, nevery, sdt, sidx, sh,
                     samp, useed, step0,
                 )
-            return _run_accel[dt](
+            return _run_gpu[dt](
                 field, snaps_addr, ny, nx, nsteps, nevery, sdt, sidx, sh,
                 samp, useed, step0,
             )

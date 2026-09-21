@@ -7,7 +7,7 @@ from std.gpu import global_idx
 from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout, row_major
 
-from ._utils import gaussian, TPB, DEVICE_ACCEL, DEVICE_CPU
+from ._utils import gaussian, TPB, DEVICE_GPU, DEVICE_CPU
 
 
 def _mu[dt: DType](
@@ -19,31 +19,6 @@ def _mu[dt: DType](
     inv_dx2: Scalar[dt],
 ) -> Scalar[dt]:
     return -c + c * c * c - (xp + xm + yp + ym - 4.0 * c) * inv_dx2
-
-
-def _update[dt: DType](
-    c: Scalar[dt],
-    xp: Scalar[dt],
-    xm: Scalar[dt],
-    yp: Scalar[dt],
-    ym: Scalar[dt],
-    xpp: Scalar[dt],
-    xmm: Scalar[dt],
-    ypp: Scalar[dt],
-    ymm: Scalar[dt],
-    pp: Scalar[dt],
-    pm: Scalar[dt],
-    mp: Scalar[dt],
-    mm: Scalar[dt],
-    step_dt: Scalar[dt],
-    inv_dx2: Scalar[dt],
-) -> Scalar[dt]:
-    var mc = _mu[dt](c, xp, xm, yp, ym, inv_dx2)
-    var mxp = _mu[dt](xp, xpp, c, pp, pm, inv_dx2)
-    var mxm = _mu[dt](xm, c, xmm, mp, mm, inv_dx2)
-    var myp = _mu[dt](yp, pp, mp, ypp, c, inv_dx2)
-    var mym = _mu[dt](ym, pm, mm, c, ymm, inv_dx2)
-    return c + step_dt * (mxp + mxm + myp + mym - 4.0 * mc) * inv_dx2
 
 
 def _divnoise[dt: DType](
@@ -58,8 +33,42 @@ def _divnoise[dt: DType](
     )
 
 
+def _mu_kernel[dt: DType, LT: TensorLayout](
+    psi: TileTensor[dt, LT, MutAnyOrigin],
+    mu: TileTensor[dt, LT, MutAnyOrigin],
+    ny: Int32,
+    nx: Int32,
+    inv_dx2: Scalar[dt],
+):
+    comptime assert psi.flat_rank == 2, "field must be 2d"
+    comptime assert mu.flat_rank == 2, "field must be 2d"
+    var ry = Int(ny)
+    var rx = Int(nx)
+    var j = Int(global_idx.x)
+    var i = Int(global_idx.y)
+    if i >= ry or j >= rx:
+        return
+
+    var ip = i + 1 if i + 1 < ry else 0
+    var im = i - 1 if i > 0 else ry - 1
+    var jp = j + 1 if j + 1 < rx else 0
+    var jm = j - 1 if j > 0 else rx - 1
+
+    mu[i, j] = rebind[mu.ElementType](
+        _mu[dt](
+            rebind[Scalar[dt]](psi[i, j]),
+            rebind[Scalar[dt]](psi[ip, j]),
+            rebind[Scalar[dt]](psi[im, j]),
+            rebind[Scalar[dt]](psi[i, jp]),
+            rebind[Scalar[dt]](psi[i, jm]),
+            inv_dx2,
+        )
+    )
+
+
 def _step_kernel[dt: DType, LT: TensorLayout](
     psi: TileTensor[dt, LT, MutAnyOrigin],
+    mu: TileTensor[dt, LT, MutAnyOrigin],
     nxt: TileTensor[dt, LT, MutAnyOrigin],
     ny: Int32,
     nx: Int32,
@@ -78,39 +87,50 @@ def _step_kernel[dt: DType, LT: TensorLayout](
     if i >= ry or j >= rx:
         return
 
-    var ip = i + 1 if i + 1 < ry else i + 1 - ry
-    var im = i - 1 if i >= 1 else i - 1 + ry
-    var jp = j + 1 if j + 1 < rx else j + 1 - rx
-    var jm = j - 1 if j >= 1 else j - 1 + rx
-    var ipp = i + 2 if i + 2 < ry else i + 2 - ry
-    var imm = i - 2 if i >= 2 else i - 2 + ry
-    var jpp = j + 2 if j + 2 < rx else j + 2 - rx
-    var jmm = j - 2 if j >= 2 else j - 2 + rx
+    var ip = i + 1 if i + 1 < ry else 0
+    var im = i - 1 if i > 0 else ry - 1
+    var jp = j + 1 if j + 1 < rx else 0
+    var jm = j - 1 if j > 0 else rx - 1
 
-    var v = _update[dt](
-        rebind[Scalar[dt]](psi[i, j]),
-        rebind[Scalar[dt]](psi[ip, j]),
-        rebind[Scalar[dt]](psi[im, j]),
-        rebind[Scalar[dt]](psi[i, jp]),
-        rebind[Scalar[dt]](psi[i, jm]),
-        rebind[Scalar[dt]](psi[ipp, j]),
-        rebind[Scalar[dt]](psi[imm, j]),
-        rebind[Scalar[dt]](psi[i, jpp]),
-        rebind[Scalar[dt]](psi[i, jmm]),
-        rebind[Scalar[dt]](psi[ip, jp]),
-        rebind[Scalar[dt]](psi[ip, jm]),
-        rebind[Scalar[dt]](psi[im, jp]),
-        rebind[Scalar[dt]](psi[im, jm]),
-        step_dt,
-        inv_dx2,
-    )
+    var mc = rebind[Scalar[dt]](mu[i, j])
+    var v = rebind[Scalar[dt]](psi[i, j]) + step_dt * (
+        rebind[Scalar[dt]](mu[ip, j])
+        + rebind[Scalar[dt]](mu[im, j])
+        + rebind[Scalar[dt]](mu[i, jp])
+        + rebind[Scalar[dt]](mu[i, jm])
+        - 4.0 * mc
+    ) * inv_dx2
     if noise_amp != 0.0:
         v += noise_amp * _divnoise[dt](rx, i, j, im, jm, seed, step)
     nxt[i, j] = rebind[nxt.ElementType](v)
 
 
+def _mu_cpu[dt: DType](
+    psi: Pointer[Scalar[dt], MutAnyOrigin],
+    mu: Pointer[Scalar[dt], MutAnyOrigin],
+    ny: Int,
+    nx: Int,
+    inv_dx2: Scalar[dt],
+):
+    for i in range(ny):
+        var ip = i + 1 if i + 1 < ny else 0
+        var im = i - 1 if i > 0 else ny - 1
+        for j in range(nx):
+            var jp = j + 1 if j + 1 < nx else 0
+            var jm = j - 1 if j > 0 else nx - 1
+            mu[unsafe_offset=i * nx + j] = _mu[dt](
+                psi[unsafe_offset=i * nx + j],
+                psi[unsafe_offset=ip * nx + j],
+                psi[unsafe_offset=im * nx + j],
+                psi[unsafe_offset=i * nx + jp],
+                psi[unsafe_offset=i * nx + jm],
+                inv_dx2,
+            )
+
+
 def _step_cpu[dt: DType](
     psi: Pointer[Scalar[dt], MutAnyOrigin],
+    mu: Pointer[Scalar[dt], MutAnyOrigin],
     nxt: Pointer[Scalar[dt], MutAnyOrigin],
     ny: Int,
     nx: Int,
@@ -121,32 +141,19 @@ def _step_cpu[dt: DType](
     step: UInt64,
 ):
     for i in range(ny):
-        var ip = i + 1 if i + 1 < ny else i + 1 - ny
-        var im = i - 1 if i >= 1 else i - 1 + ny
-        var ipp = i + 2 if i + 2 < ny else i + 2 - ny
-        var imm = i - 2 if i >= 2 else i - 2 + ny
+        var ip = i + 1 if i + 1 < ny else 0
+        var im = i - 1 if i > 0 else ny - 1
         for j in range(nx):
-            var jp = j + 1 if j + 1 < nx else j + 1 - nx
-            var jm = j - 1 if j >= 1 else j - 1 + nx
-            var jpp = j + 2 if j + 2 < nx else j + 2 - nx
-            var jmm = j - 2 if j >= 2 else j - 2 + nx
-            var v = _update[dt](
-                psi[unsafe_offset=i * nx + j],
-                psi[unsafe_offset=ip * nx + j],
-                psi[unsafe_offset=im * nx + j],
-                psi[unsafe_offset=i * nx + jp],
-                psi[unsafe_offset=i * nx + jm],
-                psi[unsafe_offset=ipp * nx + j],
-                psi[unsafe_offset=imm * nx + j],
-                psi[unsafe_offset=i * nx + jpp],
-                psi[unsafe_offset=i * nx + jmm],
-                psi[unsafe_offset=ip * nx + jp],
-                psi[unsafe_offset=ip * nx + jm],
-                psi[unsafe_offset=im * nx + jp],
-                psi[unsafe_offset=im * nx + jm],
-                step_dt,
-                inv_dx2,
-            )
+            var jp = j + 1 if j + 1 < nx else 0
+            var jm = j - 1 if j > 0 else nx - 1
+            var mc = mu[unsafe_offset=i * nx + j]
+            var v = psi[unsafe_offset=i * nx + j] + step_dt * (
+                mu[unsafe_offset=ip * nx + j]
+                + mu[unsafe_offset=im * nx + j]
+                + mu[unsafe_offset=i * nx + jp]
+                + mu[unsafe_offset=i * nx + jm]
+                - 4.0 * mc
+            ) * inv_dx2
             if noise_amp != 0.0:
                 v += noise_amp * _divnoise[dt](nx, i, j, im, jm, seed, step)
             nxt[unsafe_offset=i * nx + j] = v
@@ -169,18 +176,23 @@ def _run_cpu[dt: DType](
     var size = ny * nx
     var owned_a = alloc(Layout[Scalar[dt]](count=size)).into_managed()
     var owned_b = alloc(Layout[Scalar[dt]](count=size)).into_managed()
+    var owned_m = alloc(Layout[Scalar[dt]](count=size)).into_managed()
     var a = Pointer[Scalar[dt], MutAnyOrigin](
         unsafe_from_address=Int(owned_a.unsafe_ptr())
     )
     var b = Pointer[Scalar[dt], MutAnyOrigin](
         unsafe_from_address=Int(owned_b.unsafe_ptr())
     )
+    var m = Pointer[Scalar[dt], MutAnyOrigin](
+        unsafe_from_address=Int(owned_m.unsafe_ptr())
+    )
     unsafe_memcpy(dest=a, src=field, count=size)
 
     var k = 0
     for s in range(1, nsteps + 1):
+        _mu_cpu[dt](a, m, ny, nx, inv_dx2)
         _step_cpu[dt](
-            a, b, ny, nx, step_dt, inv_dx2, noise_amp, seed,
+            a, m, b, ny, nx, step_dt, inv_dx2, noise_amp, seed,
             UInt64(step0 + s - 1),
         )
         swap(a, b)
@@ -194,10 +206,11 @@ def _run_cpu[dt: DType](
     unsafe_memcpy(dest=field, src=a, count=size)
     _ = owned_a^
     _ = owned_b^
+    _ = owned_m^
     return String("cpu")
 
 
-def _run_accel[dt: DType](
+def _run_gpu[dt: DType](
     field: Pointer[Scalar[dt], MutAnyOrigin],
     snaps_addr: Int,
     ny: Int,
@@ -215,16 +228,28 @@ def _run_accel[dt: DType](
     var ctx = DeviceContext()
     var a = ctx.enqueue_create_buffer[dt](size)
     var b = ctx.enqueue_create_buffer[dt](size)
+    var m = ctx.enqueue_create_buffer[dt](size)
     ctx.enqueue_copy(dst_buf=a, src_ptr=field)
 
     var layout = row_major(ny, nx)
-    comptime kern = _step_kernel[dt, type_of(layout)]
+    comptime mkern = _mu_kernel[dt, type_of(layout)]
+    comptime skern = _step_kernel[dt, type_of(layout)]
     var grid = (ceildiv(nx, TPB), ceildiv(ny, TPB))
 
     var k = 0
     for s in range(1, nsteps + 1):
-        ctx.enqueue_function[kern](
+        ctx.enqueue_function[mkern](
             TileTensor(a, layout),
+            TileTensor(m, layout),
+            Int32(ny),
+            Int32(nx),
+            inv_dx2,
+            grid_dim=grid,
+            block_dim=(TPB, TPB),
+        )
+        ctx.enqueue_function[skern](
+            TileTensor(a, layout),
+            TileTensor(m, layout),
             TileTensor(b, layout),
             Int32(ny),
             Int32(nx),
@@ -273,12 +298,12 @@ def _dispatch[dt: DType](
     var samp = Scalar[dt](amp)
     var useed = UInt64(seed)
 
-    comptime no_f64_on_accel = (
+    comptime no_f64_on_gpu = (
         has_apple_gpu_accelerator() and dt == DType.float64
     )
 
     comptime if not has_accelerator():
-        if device == DEVICE_ACCEL:
+        if device == DEVICE_GPU:
             raise Error(
                 "device='gpu' requested but this build has no supported"
                 " GPU"
@@ -288,8 +313,8 @@ def _dispatch[dt: DType](
             step0,
         )
     else:
-        comptime if no_f64_on_accel:
-            if device == DEVICE_ACCEL:
+        comptime if no_f64_on_gpu:
+            if device == DEVICE_GPU:
                 raise Error(
                     "device='gpu' requested but this GPU has no float64"
                     " support (use dtype=float32)"
@@ -305,7 +330,7 @@ def _dispatch[dt: DType](
                     useed, step0,
                 )
             if DeviceContext.number_of_devices() == 0:
-                if device == DEVICE_ACCEL:
+                if device == DEVICE_GPU:
                     raise Error(
                         "device='gpu' requested but no GPU was detected"
                         " at runtime"
@@ -314,7 +339,7 @@ def _dispatch[dt: DType](
                     field, snaps_addr, ny, nx, nsteps, nevery, sdt, sidx, samp,
                     useed, step0,
                 )
-            return _run_accel[dt](
+            return _run_gpu[dt](
                 field, snaps_addr, ny, nx, nsteps, nevery, sdt, sidx, samp,
                 useed, step0,
             )

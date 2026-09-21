@@ -3,7 +3,7 @@ from std.sys import has_accelerator
 from max.gpu.host import DeviceContext
 
 comptime DEVICE_AUTO = 0
-comptime DEVICE_ACCEL = 1
+comptime DEVICE_GPU = 1
 comptime DEVICE_CPU = 2
 
 comptime TPB = 16
