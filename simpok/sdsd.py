@@ -5,7 +5,7 @@ from ._result import Result, call_solver, device_code, make_meta
 class SDSD:
     def __init__(self, nz=256, nx=256, dx=1.0, dt=0.03, h1=0.8, g=-0.4,
                  gamma=0.4, v0=None, n=4, potential=None, eps=0.0,
-                 dtype=np.float64, device=None):
+                 dtype=np.float64, device="auto"):
         dtype = np.dtype(dtype)
         self._device_code = device_code(device)
         self.device = device

@@ -5,20 +5,20 @@ import matplotlib.pyplot as plt
 from simpok import TDGL
 import numpy as np
 
-steps = 90000
-nevery = 1000
+steps = 50000
+nevery = 1000 # Interval at which order parameters are stored
+device = "auto"
 
-sim = TDGL().ic(seed=0)
+sim = TDGL(device=device).ic(seed=0)
 snaps, meta = sim.run(steps=steps, nevery=nevery)
 
 t = meta["times"]
 
-for key in ("solver", "backend", "device", "dtype", "ny", "nx", "dx", "dt",
-            "eps", "seed", "steps", "nevery", "device_request"):
+for key in ("solver", "backend", "device", "dtype", "ny", "nx", "dx", "dt", "steps"):
     print(f"{key:<14}: {meta[key]}")
     
 print(f"{'snapshots':<14}: {snaps.shape}")
-print(f"{'elapsed':<14}: {meta['elapsed']:.3f} s (includes first-call warmup)")
+print(f"{'elapsed':<14}: {meta['elapsed']:.3f} s")
 
 fig, axes = plt.subplots(1, 4, figsize=(10, 2.9))
 n_snaps = snaps.shape[0]

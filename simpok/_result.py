@@ -4,7 +4,7 @@ from typing import NamedTuple
 import numpy as np
 
 _DEVICE_NAME = None
-_DEVICE_CODES = {"gpu": 1, "cpu": 2}
+_DEVICE_CODES = {"auto": 0, "gpu": 1, "cpu": 2}
 
 
 class Result(NamedTuple):
@@ -35,13 +35,11 @@ def call_solver(fn, arrays, params):
 
 
 def device_code(device):
-    if device is None:
-        return 0
     try:
         return _DEVICE_CODES[device]
     except (KeyError, TypeError):
         raise ValueError(
-            f'device must be None, "gpu" or "cpu", got {device!r}'
+            f'device must be "auto", "gpu" or "cpu", got {device!r}'
         ) from None
 
 

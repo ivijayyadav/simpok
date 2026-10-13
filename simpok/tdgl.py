@@ -4,7 +4,7 @@ from ._result import Result, call_solver, device_code, make_meta
 
 class TDGL:
     def __init__(self, ny=256, nx=256, dx=1.0, dt=0.1, h=0.0, eps=0.0,
-                 dtype=np.float64, device=None):
+                 dtype=np.float64, device="auto"):
         dtype = np.dtype(dtype)
         self._device_code = device_code(device)
         self.device = device

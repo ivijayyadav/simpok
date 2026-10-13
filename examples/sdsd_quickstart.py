@@ -6,7 +6,7 @@ from simpok import SDSD
 import numpy as np
 
 steps = 80000
-nevery = 2000
+nevery = 2000  # Interval at which order parameters are stored
 psi0 = 0.0
 eps = 0.041
 
@@ -18,12 +18,11 @@ snaps, meta = sim.ic(seed=0, amplitude=0.1, psi0=psi0).run(
 t = meta["times"]
 
 for key in ("solver", "backend", "device", "dtype", "nz", "nx", "dx", "dt",
-            "h1", "g", "gamma", "v0", "n", "eps", "psi0", "seed", "steps",
-            "nevery", "device_request"):
+            "h1", "g", "gamma", "v0", "n", "steps"):
     print(f"{key:<14}: {meta[key]}")
 
 print(f"{'snapshots':<14}: {snaps.shape}")
-print(f"{'elapsed':<14}: {meta['elapsed']:.3f} s (includes first-call warmup)")
+print(f"{'elapsed':<14}: {meta['elapsed']:.3f} s")
 
 panels = (0, 3, 19, len(t) - 1)
 panel_w = 3.4
