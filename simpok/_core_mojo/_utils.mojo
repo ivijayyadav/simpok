@@ -21,7 +21,7 @@ def get_device() -> Tuple[Bool, String, String]:
             if DeviceContext.number_of_devices() == 0:
                 return (False, String(""), String("no GPU detected"))
             var ctx = DeviceContext()
-            return (True, ctx.name(), String(""))
+            return (True, ctx.device().get_name(), String(""))
         except e:
             return (False, String(""), String(e))
 

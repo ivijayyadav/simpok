@@ -2,9 +2,10 @@ from std.math import ceildiv, sqrt
 from std.memory import unsafe_memcpy
 from std.memory.alloc import alloc, Layout
 from std.sys import has_accelerator, size_of
-from std.sys.info import has_apple_gpu_accelerator, simd_width_of
-from std.gpu import global_idx
+from std.sys.info import simd_width_of
+from max.gpu import global_idx
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import default_accelerator
 from layout import TileTensor, TensorLayout, row_major
 
 from ._utils import gaussian, TPB, DEVICE_GPU, DEVICE_CPU
@@ -112,14 +113,14 @@ def _step_cpu[dt: DType](
 
         var j = 1
         while j + W <= e:
-            nxt.store[width=W](
+            nxt.unsafe_store[width=W](
                 r + j,
                 _update[dt, W](
-                    psi.load[width=W](r + j),
-                    psi.load[width=W](rp + j),
-                    psi.load[width=W](rm + j),
-                    psi.load[width=W](r + j + 1),
-                    psi.load[width=W](r + j - 1),
+                    psi.unsafe_load[width=W](r + j),
+                    psi.unsafe_load[width=W](rp + j),
+                    psi.unsafe_load[width=W](rm + j),
+                    psi.unsafe_load[width=W](r + j + 1),
+                    psi.unsafe_load[width=W](r + j - 1),
                     vdt,
                     vidx,
                     vh,
@@ -162,8 +163,8 @@ def _run_cpu[dt: DType](
 ) raises -> String:
     comptime esize = size_of[Scalar[dt]]()
     var size = ny * nx
-    var owned_a = alloc(Layout[Scalar[dt]](count=size)).into_managed()
-    var owned_b = alloc(Layout[Scalar[dt]](count=size)).into_managed()
+    var owned_a = alloc(Layout[Scalar[dt]](length=size)).into_managed()
+    var owned_b = alloc(Layout[Scalar[dt]](length=size)).into_managed()
     var a = Pointer[Scalar[dt], MutAnyOrigin](
         unsafe_from_address=Int(owned_a.unsafe_ptr())
     )
@@ -273,7 +274,7 @@ def _dispatch[dt: DType](
     var useed = UInt64(seed)
 
     comptime no_f64_on_gpu = (
-        has_apple_gpu_accelerator() and dt == DType.float64
+        default_accelerator().is_apple_gpu() and dt == DType.float64
     )
 
     comptime if not has_accelerator():
