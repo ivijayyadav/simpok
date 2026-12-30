@@ -11,6 +11,7 @@ from std.math import ceildiv, sqrt
 from std.memory import unsafe_memcpy
 from std.sys import has_accelerator
 from std.sys.info import simd_width_of
+from max.algorithm import parallelize
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import default_accelerator
@@ -116,7 +117,9 @@ def _step_kernel[M: Model, L: TensorLayout](
     nxt.store((i, j), v)
 
 
-def _sweep_cpu[M: Model, //, sweep: Pass](
+def _rows_cpu[M: Model, //, sweep: Pass](
+    first: Int,
+    end: Int,
     model: M,
     psi: ImmPointer[Scalar[M.dt], _],
     src: ImmPointer[Scalar[M.dt], _],
@@ -130,7 +133,7 @@ def _sweep_cpu[M: Model, //, sweep: Pass](
 ):
     comptime W = simd_width_of[Scalar[M.dt]]()
     var e = nx - 1
-    for i in range(ny):
+    for i in range(first, end):
         var r = i * nx
         var rp = (i + 1 if i + 1 < ny else 0) * nx
         var rm = (i - 1 if i > 0 else ny - 1) * nx
@@ -179,6 +182,31 @@ def _sweep_cpu[M: Model, //, sweep: Pass](
                     )
 
 
+def _sweep_cpu[M: Model, //, sweep: Pass](
+    model: M,
+    psi: ImmPointer[Scalar[M.dt], _],
+    src: ImmPointer[Scalar[M.dt], _],
+    dst: MutPointer[Scalar[M.dt], _],
+    pot: ImmPointer[Scalar[M.dt], _],
+    run: Run,
+    amp: Scalar[M.dt],
+    step: UInt64,
+):
+    var threads = min(run.threads, run.ny)
+
+    # Each thread writes only its own rows, so no locking is needed.
+    def block(k: Int) {imm}:
+        _rows_cpu[sweep](
+            k * run.ny // threads, (k + 1) * run.ny // threads,
+            model, psi, src, dst, pot, run.ny, run.nx, amp, run.seed, step,
+        )
+
+    if threads == 1:
+        block(0)
+    else:
+        parallelize(block, threads, threads)
+
+
 def _run_cpu[M: Model](
     model: M,
     run: Run,
@@ -198,16 +226,16 @@ def _run_cpu[M: Model](
         comptime if M.conserved:
             _sweep_cpu[.mu](
                 model, a.unsafe_ptr(), a.unsafe_ptr(), m.unsafe_ptr(),
-                pot.unsafe_ptr(), run.ny, run.nx, amp, run.seed, step,
+                pot.unsafe_ptr(), run, amp, step,
             )
             _sweep_cpu[.step](
                 model, a.unsafe_ptr(), m.unsafe_ptr(), b.unsafe_ptr(),
-                pot.unsafe_ptr(), run.ny, run.nx, amp, run.seed, step,
+                pot.unsafe_ptr(), run, amp, step,
             )
         else:
             _sweep_cpu[.step](
                 model, a.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr(),
-                pot.unsafe_ptr(), run.ny, run.nx, amp, run.seed, step,
+                pot.unsafe_ptr(), run, amp, step,
             )
         swap(a, b)
         if s % run.nevery == 0:

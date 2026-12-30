@@ -39,6 +39,7 @@ struct Run(TrivialRegisterPassable):
     var seed: UInt64
     var step0: Int
     var single: Bool
+    var threads: Int
     var device: Device
 
 

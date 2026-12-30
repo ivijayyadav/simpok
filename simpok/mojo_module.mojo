@@ -34,7 +34,7 @@ def _get_device() raises -> PythonObject:
 
 
 def _run(params: PythonObject) raises -> Run:
-    """Reads the values common to all solvers: the first six and last five.
+    """Reads the values common to all solvers: the first six and last six.
 
     The values in between belong to the model.
     """
@@ -46,10 +46,11 @@ def _run(params: PythonObject) raises -> Run:
         nevery=Int(py=params[3]),
         step_dt=Float64(py=params[4]),
         dx=Float64(py=params[5]),
-        eps=Float64(py=params[n - 5]),
-        seed=UInt64(Int(py=params[n - 4])),
-        step0=Int(py=params[n - 3]),
-        single=Bool(py=params[n - 2]),
+        eps=Float64(py=params[n - 6]),
+        seed=UInt64(Int(py=params[n - 5])),
+        step0=Int(py=params[n - 4]),
+        single=Bool(py=params[n - 3]),
+        threads=Int(py=params[n - 2]),
         device=Device(Int(py=params[n - 1])),
     )
 

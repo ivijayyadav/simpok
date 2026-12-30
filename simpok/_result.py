@@ -43,8 +43,17 @@ def device_code(device):
         ) from None
 
 
+def thread_count(threads):
+    try:
+        if int(threads) == threads and threads >= 1:
+            return int(threads)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError(f"threads must be a positive integer, got {threads!r}")
+
+
 def make_meta(solver, *, grid, dx, dt, dtype, seed, amplitude, steps,
-              nevery, step_start, step_end, backend, device, elapsed,
+              nevery, step_start, step_end, backend, device, threads, elapsed,
               **physics):
     nsnap = steps // nevery
     meta = {"solver": solver, **grid, "dx": dx, "dt": dt}
@@ -63,6 +72,7 @@ def make_meta(solver, *, grid, dx, dt, dtype, seed, amplitude, steps,
             "backend": backend,
             "device": device_name(),
             "device_request": device,
+            "threads": threads,
             "elapsed": elapsed,
         }
     )
