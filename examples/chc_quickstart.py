@@ -1,15 +1,23 @@
 import os
+import sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from simpok import CHC
+from simpok import CHC, get_device
 import numpy as np
 
 steps = 50000
 nevery = 1000     # Interval at which order parameters are stored
 device = "auto"
+dtype = np.float64
 
-sim = CHC(device=device).ic(seed=0)
+# Apple GPUs have no float64 support
+if device != "cpu" and sys.platform == "darwin" and get_device().available:
+    dtype = np.float32
+    print("Apple GPUs don't support float64, so switching to float32.")
+    print('To use float64, set device = "cpu".\n')
+
+sim = CHC(device=device, dtype=dtype).ic(seed=0)
 snaps, meta = sim.run(steps=steps, nevery=nevery)
 
 t = meta["times"]

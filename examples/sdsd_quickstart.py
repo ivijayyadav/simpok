@@ -1,16 +1,25 @@
 import os
+import sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from simpok import SDSD
+from simpok import SDSD, get_device
 import numpy as np
 
 steps = 80000
 nevery = 2000  # Interval at which order parameters are stored
 psi0 = 0.0
 eps = 0.041
+device = "auto"
+dtype = np.float64
 
-sim = SDSD(nz=300, nx=400, eps=eps)
+# Apple GPUs have no float64 support
+if device != "cpu" and sys.platform == "darwin" and get_device().available:
+    dtype = np.float32
+    print("Apple GPUs don't support float64, so switching to float32.")
+    print('To use float64, set device = "cpu".\n')
+
+sim = SDSD(nz=300, nx=400, eps=eps, device=device, dtype=dtype)
 snaps, meta = sim.ic(seed=0, amplitude=0.1, psi0=psi0).run(
     steps=steps, nevery=nevery
 )
