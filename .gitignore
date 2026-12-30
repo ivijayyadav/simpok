@@ -15,3 +15,4 @@ docs/
 
 *.npz
 *.gif
+.DS_Store
