@@ -1,7 +1,7 @@
 from std.python import PythonObject
 from std.python import Python
 from std.python.bindings import PythonModuleBuilder
-from _core_mojo import get_device, run_tdgl, run_chc, run_sdsd
+from _core_mojo import CHC, Device, Run, SDSD, TDGL, get_device, solve
 from std.os import abort
 
 
@@ -33,47 +33,63 @@ def _get_device() raises -> PythonObject:
     )
 
 
+def _run(params: PythonObject) raises -> Run:
+    """Reads the values common to all solvers: the first six and last six.
+
+    The values in between belong to the model.
+    """
+    var n = len(params)
+    return Run(
+        ny=Int(py=params[0]),
+        nx=Int(py=params[1]),
+        nsteps=Int(py=params[2]),
+        nevery=Int(py=params[3]),
+        step_dt=Float64(py=params[4]),
+        dx=Float64(py=params[5]),
+        eps=Float64(py=params[n - 6]),
+        seed=UInt64(Int(py=params[n - 5])),
+        step0=Int(py=params[n - 4]),
+        single=Bool(py=params[n - 3]),
+        threads=Int(py=params[n - 2]),
+        device=Device(Int(py=params[n - 1])),
+    )
+
+
 def _tdgl_run(
     field: PythonObject, snaps: PythonObject, params: PythonObject
 ) raises -> PythonObject:
-    var backend = run_tdgl(
-        Int(py=field.ctypes.data),
-        Int(py=snaps.ctypes.data),
-        Int(py=params[0]),
-        Int(py=params[1]),
-        Int(py=params[2]),
-        Int(py=params[3]),
-        Float64(py=params[4]),
-        Float64(py=params[5]),
-        Float64(py=params[6]),
-        Float64(py=params[7]),
-        Int(py=params[8]),
-        Int(py=params[9]),
-        Bool(py=params[10]),
-        Int(py=params[11]),
+    var run = _run(params)
+    var h = Float64(py=params[6])
+
+    def go[dt: DType]() raises {imm} -> String:
+        return solve(
+            TDGL[dt](run.step_dt, run.dx, h),
+            run,
+            Int(py=field.ctypes.data),
+            Int(py=snaps.ctypes.data),
+        )
+
+    return PythonObject(
+        go[DType.float32]() if run.single else go[DType.float64]()
     )
-    return PythonObject(backend)
 
 
 def _chc_run(
     field: PythonObject, snaps: PythonObject, params: PythonObject
 ) raises -> PythonObject:
-    var backend = run_chc(
-        Int(py=field.ctypes.data),
-        Int(py=snaps.ctypes.data),
-        Int(py=params[0]),
-        Int(py=params[1]),
-        Int(py=params[2]),
-        Int(py=params[3]),
-        Float64(py=params[4]),
-        Float64(py=params[5]),
-        Float64(py=params[6]),
-        Int(py=params[7]),
-        Int(py=params[8]),
-        Bool(py=params[9]),
-        Int(py=params[10]),
+    var run = _run(params)
+
+    def go[dt: DType]() raises {imm} -> String:
+        return solve(
+            CHC[dt](run.step_dt, run.dx),
+            run,
+            Int(py=field.ctypes.data),
+            Int(py=snaps.ctypes.data),
+        )
+
+    return PythonObject(
+        go[DType.float32]() if run.single else go[DType.float64]()
     )
-    return PythonObject(backend)
 
 
 def _sdsd_run(
@@ -82,23 +98,20 @@ def _sdsd_run(
     snaps: PythonObject,
     params: PythonObject,
 ) raises -> PythonObject:
-    var backend = run_sdsd(
-        Int(py=field.ctypes.data),
-        Int(py=pot.ctypes.data),
-        Int(py=snaps.ctypes.data),
-        Int(py=params[0]),
-        Int(py=params[1]),
-        Int(py=params[2]),
-        Int(py=params[3]),
-        Float64(py=params[4]),
-        Float64(py=params[5]),
-        Float64(py=params[6]),
-        Float64(py=params[7]),
-        Float64(py=params[8]),
-        Float64(py=params[9]),
-        Int(py=params[10]),
-        Int(py=params[11]),
-        Bool(py=params[12]),
-        Int(py=params[13]),
+    var run = _run(params)
+    var h1 = Float64(py=params[6])
+    var g = Float64(py=params[7])
+    var gamma = Float64(py=params[8])
+
+    def go[dt: DType]() raises {imm} -> String:
+        return solve(
+            SDSD[dt](run.step_dt, run.dx, h1, g, gamma),
+            run,
+            Int(py=field.ctypes.data),
+            Int(py=snaps.ctypes.data),
+            Int(py=pot.ctypes.data),
+        )
+
+    return PythonObject(
+        go[DType.float32]() if run.single else go[DType.float64]()
     )
-    return PythonObject(backend)

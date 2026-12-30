@@ -1,13 +1,14 @@
 import time
 import numpy as np
-from ._result import Result, call_solver, device_code, make_meta
+from ._result import Result, call_solver, device_code, make_meta, thread_count
 
 class CHC:
     def __init__(self, ny=256, nx=256, dx=1.0, dt=0.01, eps=0.0,
-                 dtype=np.float64, device="auto"):
+                 dtype=np.float64, device="auto", threads=1):
         dtype = np.dtype(dtype)
         self._device_code = device_code(device)
         self.device = device
+        self.threads = thread_count(threads)
         if dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
             raise ValueError(
                 f"dtype must be float32 or float64, got {dtype.name}"
@@ -108,6 +109,7 @@ class CHC:
             self.seed,
             self.step,
             self.dtype == np.dtype(np.float32),
+            self.threads,
             self._device_code,
         )
 
@@ -134,6 +136,7 @@ class CHC:
             step_end=self.step,
             backend=self.backend,
             device=self.device,
+            threads=self.threads,
             elapsed=elapsed,
         )
         return Result(snaps, meta)
